@@ -1291,6 +1291,16 @@ document.getElementById('btn-vac-reject-confirm')?.addEventListener('click', asy
 });
 
 // ===== Web Push & In-App Notifications (주차별 휴무 신청 알림) =====
+function isIOSDevice() {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function isStandaloneMode() {
+  return window.navigator.standalone === true ||
+    window.matchMedia('(display-mode: standalone)').matches;
+}
+
 function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -1304,17 +1314,36 @@ function urlBase64ToUint8Array(base64String) {
 
 async function initPushSupport() {
   const btn = document.getElementById('btn-push-toggle');
+  const reminderBar = document.getElementById('push-reminder-bar');
   if (!btn) return;
+
+  // 아이폰/아이패드 사파리 일반 탭에서는 홈 화면에 추가해야 푸시가 활성화됨
+  if (isIOSDevice() && !isStandaloneMode()) {
+    btn.style.display = 'inline-flex';
+    btn.classList.remove('btn-push-active');
+    btn.innerHTML = '<i class="ri-smartphone-line"></i> 앱 설치 & 알림';
+    if (reminderBar) {
+      reminderBar.style.display = 'block';
+      document.getElementById('push-reminder-text').innerHTML =
+        '<i class="ri-smartphone-line"></i> 아이폰에서 사이트를 닫아도 알림을 받으려면 홈 화면에 추가해 주세요!';
+    }
+    maybeShowPushPrompt('ios_install');
+    return;
+  }
 
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
     btn.style.display = 'none';
+    if (reminderBar) reminderBar.style.display = 'none';
     return;
   }
 
   try {
     swRegistration = await navigator.serviceWorker.register('/sw.js');
     btn.style.display = 'inline-flex';
-    await refreshPushButtonState();
+    const isSubscribed = await refreshPushButtonState();
+    if (!isSubscribed) {
+      maybeShowPushPrompt('standard');
+    }
   } catch (err) {
     console.error('SW registration failed:', err);
     btn.style.display = 'none';
@@ -1323,37 +1352,46 @@ async function initPushSupport() {
 
 async function refreshPushButtonState() {
   const btn = document.getElementById('btn-push-toggle');
-  if (!btn || !swRegistration) return;
+  const reminderBar = document.getElementById('push-reminder-bar');
+  const testBtn = document.getElementById('btn-push-test');
+  if (!btn || !swRegistration) return false;
+
   const sub = await swRegistration.pushManager.getSubscription();
   if (sub) {
     btn.classList.add('btn-push-active');
     btn.innerHTML = '<i class="ri-notification-2-fill"></i> 푸시 켜짐';
+    if (reminderBar) reminderBar.style.display = 'none';
+    if (testBtn) testBtn.style.display = 'inline-flex';
+    return true;
   } else {
     btn.classList.remove('btn-push-active');
     btn.innerHTML = '<i class="ri-notification-off-line"></i> 푸시 알림 켜기';
+    if (reminderBar) {
+      reminderBar.style.display = 'block';
+      document.getElementById('push-reminder-text').innerHTML =
+        '<i class="ri-notification-badge-line"></i> 사이트를 닫아도 휴무 신청 알림을 받을 수 있어요!';
+    }
+    if (testBtn) testBtn.style.display = 'none';
+    return false;
   }
 }
 
-document.getElementById('btn-push-toggle')?.addEventListener('click', async () => {
-  if (!swRegistration) return;
+async function enableWebPush() {
+  if (isIOSDevice() && !isStandaloneMode()) {
+    openPushPromptModal('ios_install');
+    return false;
+  }
+
+  if (!swRegistration) {
+    showToast('이 브라우저는 푸시 알림을 지원하지 않습니다.', 'error');
+    return false;
+  }
 
   try {
-    const existing = await swRegistration.pushManager.getSubscription();
-    if (existing) {
-      await api('/api/notifications/unsubscribe', {
-        method: 'DELETE',
-        body: JSON.stringify({ endpoint: existing.endpoint }),
-      });
-      await existing.unsubscribe();
-      showToast('브라우저 푸시 알림이 꺼졌습니다.', 'success');
-      await refreshPushButtonState();
-      return;
-    }
-
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') {
-      showToast('브라우저 설정에서 알림 권한을 허용해주세요.', 'error');
-      return;
+      openPushPromptModal('denied');
+      return false;
     }
 
     const { publicKey } = await api('/api/notifications/vapid-public-key');
@@ -1367,11 +1405,138 @@ document.getElementById('btn-push-toggle')?.addEventListener('click', async () =
       body: JSON.stringify({ subscription: sub.toJSON() }),
     });
 
-    showToast('실시간 푸시 알림이 활성화되었습니다! 이제 창을 닫아도 알림을 받습니다.', 'success');
+    localStorage.removeItem('dayoff_push_prompt_dismissed_at');
+    showToast('알림 설정 완료! 이제 사이트를 닫아두어도 알림이 도착합니다.', 'success');
     await refreshPushButtonState();
+    return true;
   } catch (err) {
     console.error(err);
     showToast('푸시 알림 설정 중 오류가 발생했습니다.', 'error');
+    return false;
+  }
+}
+
+async function disableWebPush() {
+  if (!swRegistration) return;
+  try {
+    const existing = await swRegistration.pushManager.getSubscription();
+    if (existing) {
+      await api('/api/notifications/unsubscribe', {
+        method: 'DELETE',
+        body: JSON.stringify({ endpoint: existing.endpoint }),
+      });
+      await existing.unsubscribe();
+      showToast('브라우저 푸시 알림이 꺼졌습니다.', 'success');
+      await refreshPushButtonState();
+    }
+  } catch (err) {
+    console.error(err);
+    showToast('푸시 알림 해제 중 오류가 발생했습니다.', 'error');
+  }
+}
+
+function maybeShowPushPrompt(mode) {
+  const dismissedAt = Number(localStorage.getItem('dayoff_push_prompt_dismissed_at') || 0);
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  if (dismissedAt && (Date.now() - dismissedAt) < oneDayMs) return;
+  if (mode === 'standard' && typeof Notification !== 'undefined' && Notification.permission === 'denied') return;
+  openPushPromptModal(mode);
+}
+
+function openPushPromptModal(mode) {
+  const modal = document.getElementById('push-prompt-modal');
+  const body = document.getElementById('push-prompt-body');
+  const footer = document.getElementById('push-prompt-footer');
+  if (!modal || !body || !footer) return;
+
+  if (mode === 'ios_install') {
+    body.innerHTML = `
+      <div class="push-hero">
+        <div class="push-hero-icon"><i class="ri-smartphone-line"></i></div>
+        <h4>아이폰 앱 설치로 백그라운드 알림 받기</h4>
+        <p>아이폰(Safari)은 홈 화면에 추가해야 사이트를 닫아도<br>잠금화면 푸시 알림을 받을 수 있습니다.</p>
+        <div class="ios-guide-steps">
+          <div class="ios-guide-step"><span class="ios-step-num">1</span> <span>브라우저 메뉴의 <strong>공유 버튼 (📤)</strong>을 눌러주세요.</span></div>
+          <div class="ios-guide-step"><span class="ios-step-num">2</span> <span>메뉴에서 <strong>'홈 화면에 추가'</strong>를 눌러 추가해 주세요.</span></div>
+          <div class="ios-guide-step"><span class="ios-step-num">3</span> <span>홈 화면에 생긴 <strong>🌸 휴무 캘린더</strong> 아이콘으로 열어 <strong>[알림 켜기]</strong>를 눌러주세요!</span></div>
+        </div>
+      </div>
+    `;
+    footer.innerHTML = `<button type="button" class="btn btn-primary btn-full" id="btn-push-prompt-later">확인했습니다</button>`;
+  } else if (mode === 'denied') {
+    body.innerHTML = `
+      <div class="push-hero">
+        <div class="push-hero-icon"><i class="ri-lock-line"></i></div>
+        <h4>브라우저 알림 권한이 차단되어 있습니다</h4>
+        <p>주소창 왼쪽의 <strong>자물쇠 / 설정 아이콘</strong>을 눌러<br><strong>'알림 → 허용'</strong>으로 변경한 뒤 다시 시도해 주세요.</p>
+      </div>
+    `;
+    footer.innerHTML = `<button type="button" class="btn btn-primary btn-full" id="btn-push-prompt-later">확인</button>`;
+  } else {
+    body.innerHTML = `
+      <div class="push-hero">
+        <div class="push-hero-icon"><i class="ri-notification-2-fill"></i></div>
+        <h4>사이트를 닫아도 휴무 알림 받기</h4>
+        <p>관리자가 <strong>'휴무 신청해주세요'</strong> 알림을 보낼 때<br>웹사이트를 보고 있지 않아도 휴대폰·PC 화면에<br>바로 알림을 띄워드립니다.</p>
+      </div>
+    `;
+    footer.innerHTML = `
+      <button type="button" class="btn btn-ghost" id="btn-push-prompt-later">나중에</button>
+      <button type="button" class="btn btn-primary" id="btn-push-prompt-allow"><i class="ri-notification-2-line"></i> 지금 바로 알림 켜기</button>
+    `;
+  }
+
+  footer.querySelector('#btn-push-prompt-later')?.addEventListener('click', () => {
+    localStorage.setItem('dayoff_push_prompt_dismissed_at', String(Date.now()));
+    modal.style.display = 'none';
+  });
+
+  footer.querySelector('#btn-push-prompt-allow')?.addEventListener('click', async () => {
+    modal.style.display = 'none';
+    await enableWebPush();
+  });
+
+  modal.style.display = 'flex';
+}
+
+document.getElementById('push-prompt-close')?.addEventListener('click', () => {
+  localStorage.setItem('dayoff_push_prompt_dismissed_at', String(Date.now()));
+  document.getElementById('push-prompt-modal').style.display = 'none';
+});
+
+document.getElementById('push-prompt-modal')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) {
+    localStorage.setItem('dayoff_push_prompt_dismissed_at', String(Date.now()));
+    document.getElementById('push-prompt-modal').style.display = 'none';
+  }
+});
+
+document.getElementById('btn-push-toggle')?.addEventListener('click', async () => {
+  if (isIOSDevice() && !isStandaloneMode()) {
+    openPushPromptModal('ios_install');
+    return;
+  }
+  if (!swRegistration) return;
+  const existing = await swRegistration.pushManager.getSubscription();
+  if (existing) {
+    if (confirm('현재 기기의 푸시 알림을 끄시겠습니까?')) {
+      await disableWebPush();
+    }
+  } else {
+    await enableWebPush();
+  }
+});
+
+document.getElementById('btn-push-reminder-enable')?.addEventListener('click', async () => {
+  await enableWebPush();
+});
+
+document.getElementById('btn-push-test')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/notifications/test-self', { method: 'POST' });
+    showToast(res.message, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 });
 

@@ -254,4 +254,44 @@ router.post('/send-week', authMiddleware, adminMiddleware, async (req, res) => {
   }
 });
 
+// 내 기기로 테스트 푸시 발송
+router.post('/test-self', authMiddleware, async (req, res) => {
+  try {
+    const subs = await db.queryAll('SELECT * FROM push_subscriptions WHERE user_id = ?', [req.user.id]);
+    if (subs.length === 0) {
+      return res.status(400).json({ error: '먼저 이 기기에서 푸시 알림을 켜주세요.' });
+    }
+
+    await ensureVapidKeys();
+    const payload = JSON.stringify({
+      title: '🌸 휴무 캘린더 테스트 알림',
+      body: '정상 작동 중입니다! 사이트를 닫아두어도 이런 알림이 도착합니다.',
+      url: '/'
+    });
+
+    let sent = 0;
+    await Promise.all(subs.map(async (sub) => {
+      try {
+        await webPush.sendNotification({
+          endpoint: sub.endpoint,
+          keys: { p256dh: sub.p256dh, auth: sub.auth }
+        }, payload);
+        sent++;
+      } catch (err) {
+        if (err.statusCode === 404 || err.statusCode === 410) {
+          await db.execute('DELETE FROM push_subscriptions WHERE id = ?', [sub.id]).catch(() => {});
+        }
+      }
+    }));
+
+    if (sent === 0) {
+      return res.status(400).json({ error: '만료된 구독이 정리되었습니다. 푸시 알림을 다시 켜주세요.' });
+    }
+    res.json({ message: `내 기기 ${sent}대로 테스트 푸시를 보냈습니다!` });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: '테스트 푸시 발송 중 오류가 발생했습니다.' });
+  }
+});
+
 module.exports = router;
