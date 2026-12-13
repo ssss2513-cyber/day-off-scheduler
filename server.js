@@ -22,6 +22,7 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/schedule', require('./routes/schedule'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/vacation', require('./routes/vacation'));
+app.use('/api/notifications', require('./routes/notifications'));
 
 const { initDb } = require('./database');
 

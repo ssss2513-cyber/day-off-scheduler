@@ -88,6 +88,45 @@ async function initDb() {
 
       CREATE INDEX IF NOT EXISTS idx_vacation_user ON vacation_requests(user_id);
       CREATE INDEX IF NOT EXISTS idx_vacation_status ON vacation_requests(status);
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        id SERIAL PRIMARY KEY,
+        key VARCHAR(100) UNIQUE NOT NULL,
+        value TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        endpoint TEXT UNIQUE NOT NULL,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_push_sub_user ON push_subscriptions(user_id);
+
+      CREATE TABLE IF NOT EXISTS notifications (
+        id SERIAL PRIMARY KEY,
+        week_id INTEGER REFERENCES weeks(id),
+        sender_id INTEGER REFERENCES users(id),
+        title VARCHAR(255) NOT NULL,
+        message TEXT NOT NULL,
+        start_date VARCHAR(50),
+        end_date VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS notification_reads (
+        id SERIAL PRIMARY KEY,
+        notification_id INTEGER NOT NULL REFERENCES notifications(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        read_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(notification_id, user_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_notif_reads_user ON notification_reads(user_id);
     `);
     console.log('✅ PostgreSQL (Cloud DB) 연결 및 테이블 준비 완료');
   } else {
@@ -153,6 +192,50 @@ async function initDb() {
 
       CREATE INDEX IF NOT EXISTS idx_vacation_user ON vacation_requests(user_id);
       CREATE INDEX IF NOT EXISTS idx_vacation_status ON vacation_requests(status);
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key TEXT UNIQUE NOT NULL,
+        value TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        endpoint TEXT UNIQUE NOT NULL,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_push_sub_user ON push_subscriptions(user_id);
+
+      CREATE TABLE IF NOT EXISTS notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        week_id INTEGER,
+        sender_id INTEGER,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        start_date TEXT,
+        end_date TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (week_id) REFERENCES weeks(id),
+        FOREIGN KEY (sender_id) REFERENCES users(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS notification_reads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        notification_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        read_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(notification_id, user_id),
+        FOREIGN KEY (notification_id) REFERENCES notifications(id),
+        FOREIGN KEY (user_id) REFERENCES users(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_notif_reads_user ON notification_reads(user_id);
     `);
     console.log('✅ SQLite (로컬 DB) 준비 완료');
   }

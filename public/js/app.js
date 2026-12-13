@@ -9,6 +9,11 @@ let myVacationRequests = [];
 let allVacationRequests = [];
 let adminVacFilter = 'all';
 let rejectTargetRequest = null;
+let notifications = [];
+let unreadNotifCount = 0;
+let knownLatestNotifId = null;
+let notifPollTimer = null;
+let swRegistration = null;
 let viewDate = new Date(); // Current viewing week reference date
 
 const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
@@ -106,6 +111,11 @@ document.getElementById('register-form').addEventListener('submit', async (e) =>
 document.getElementById('btn-logout').addEventListener('click', async () => {
   await api('/api/auth/logout', { method: 'POST' });
   currentUser = null;
+  if (notifPollTimer) {
+    clearInterval(notifPollTimer);
+    notifPollTimer = null;
+  }
+  knownLatestNotifId = null;
   document.getElementById('main-page').style.display = 'none';
   document.getElementById('auth-page').style.display = 'flex';
 });
@@ -141,9 +151,28 @@ async function showMainPage() {
   if (isAdmin) {
     await loadMembers();
   }
-  // 첫 페이지 진입 시: 마감된 주차가 아닌 '진행 중'인 최신 주차를 실시간으로 먼저 로드
-  await loadInitialActiveWeek();
+
+  // URL에 weekStart 파라미터가 있으면 해당 주차로 이동 (푸시 알림 클릭 시)
+  const params = new URLSearchParams(window.location.search);
+  const weekStartParam = params.get('weekStart');
+  if (weekStartParam && /^\d{4}-\d{2}-\d{2}$/.test(weekStartParam)) {
+    viewDate = parseDate(weekStartParam);
+    await loadWeekData();
+  } else {
+    // 첫 페이지 진입 시: 마감된 주차가 아닌 '진행 중'인 최신 주차를 실시간으로 먼저 로드
+    await loadInitialActiveWeek();
+  }
+
   await loadVacationData();
+  await initPushSupport();
+  await loadNotifications({ isPoll: false });
+
+  if (notifPollTimer) clearInterval(notifPollTimer);
+  notifPollTimer = setInterval(() => {
+    if (currentUser) {
+      loadNotifications({ isPoll: true });
+    }
+  }, 25000);
 }
 
 // ===== Members =====
@@ -1258,6 +1287,307 @@ document.getElementById('btn-vac-reject-confirm')?.addEventListener('click', asy
     await loadVacationData();
   } catch (err) {
     showToast(err.message, 'error');
+  }
+});
+
+// ===== Web Push & In-App Notifications (주차별 휴무 신청 알림) =====
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+async function initPushSupport() {
+  const btn = document.getElementById('btn-push-toggle');
+  if (!btn) return;
+
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    btn.style.display = 'none';
+    return;
+  }
+
+  try {
+    swRegistration = await navigator.serviceWorker.register('/sw.js');
+    btn.style.display = 'inline-flex';
+    await refreshPushButtonState();
+  } catch (err) {
+    console.error('SW registration failed:', err);
+    btn.style.display = 'none';
+  }
+}
+
+async function refreshPushButtonState() {
+  const btn = document.getElementById('btn-push-toggle');
+  if (!btn || !swRegistration) return;
+  const sub = await swRegistration.pushManager.getSubscription();
+  if (sub) {
+    btn.classList.add('btn-push-active');
+    btn.innerHTML = '<i class="ri-notification-2-fill"></i> 푸시 켜짐';
+  } else {
+    btn.classList.remove('btn-push-active');
+    btn.innerHTML = '<i class="ri-notification-off-line"></i> 푸시 알림 켜기';
+  }
+}
+
+document.getElementById('btn-push-toggle')?.addEventListener('click', async () => {
+  if (!swRegistration) return;
+
+  try {
+    const existing = await swRegistration.pushManager.getSubscription();
+    if (existing) {
+      await api('/api/notifications/unsubscribe', {
+        method: 'DELETE',
+        body: JSON.stringify({ endpoint: existing.endpoint }),
+      });
+      await existing.unsubscribe();
+      showToast('브라우저 푸시 알림이 꺼졌습니다.', 'success');
+      await refreshPushButtonState();
+      return;
+    }
+
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      showToast('브라우저 설정에서 알림 권한을 허용해주세요.', 'error');
+      return;
+    }
+
+    const { publicKey } = await api('/api/notifications/vapid-public-key');
+    const sub = await swRegistration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(publicKey),
+    });
+
+    await api('/api/notifications/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({ subscription: sub.toJSON() }),
+    });
+
+    showToast('실시간 푸시 알림이 활성화되었습니다! 이제 창을 닫아도 알림을 받습니다.', 'success');
+    await refreshPushButtonState();
+  } catch (err) {
+    console.error(err);
+    showToast('푸시 알림 설정 중 오류가 발생했습니다.', 'error');
+  }
+});
+
+async function loadNotifications({ isPoll = false } = {}) {
+  if (!currentUser) return;
+  try {
+    const data = await api('/api/notifications');
+    const prevTopId = knownLatestNotifId;
+    notifications = data.notifications || [];
+    unreadNotifCount = data.unreadCount || 0;
+
+    if (notifications.length > 0) {
+      knownLatestNotifId = notifications[0].id;
+    }
+
+    // 실시간 폴링 중 새 알림이 도착하면 즉시 토스트 안내
+    if (isPoll && prevTopId !== null && notifications.length > 0) {
+      const newest = notifications[0];
+      if (newest.id > prevTopId && !newest.is_read) {
+        showToast(`📢 ${newest.message}`, 'success');
+      }
+    }
+
+    updateNotificationUI();
+  } catch (err) {
+    console.error('Failed to load notifications:', err);
+  }
+}
+
+function updateNotificationUI() {
+  const badge = document.getElementById('notif-unread-badge');
+  if (badge) {
+    badge.textContent = unreadNotifCount;
+    badge.style.display = unreadNotifCount > 0 ? 'inline-flex' : 'none';
+  }
+
+  // 읽지 않은 가장 최신 공지 배너 표시
+  const bannerWrap = document.getElementById('member-notice-banner');
+  if (!bannerWrap) return;
+
+  const unreadList = notifications.filter(n => !n.is_read);
+  if (unreadList.length === 0) {
+    bannerWrap.style.display = 'none';
+    bannerWrap.innerHTML = '';
+    return;
+  }
+
+  const latest = unreadList[0];
+  const extraCount = unreadList.length > 1 ? ` 외 ${unreadList.length - 1}건` : '';
+  const createdStr = latest.created_at ? new Date(latest.created_at).toLocaleString('ko-KR') : '';
+
+  bannerWrap.style.display = 'block';
+  bannerWrap.innerHTML = `
+    <div class="member-notice-banner">
+      <div class="member-notice-left">
+        <div class="member-notice-icon"><i class="ri-megaphone-fill"></i></div>
+        <div>
+          <div class="member-notice-text">${escapeHtml(latest.message)}${extraCount}</div>
+          <div class="member-notice-sub">${escapeHtml(latest.title)} · ${createdStr}</div>
+        </div>
+      </div>
+      <div class="member-notice-actions">
+        ${latest.start_date ? `<button type="button" class="btn btn-xs btn-primary" id="btn-banner-go-week"><i class="ri-calendar-check-line"></i> 해당 주차 신청하기</button>` : ''}
+        <button type="button" class="btn btn-xs btn-outline" id="btn-banner-read">확인</button>
+      </div>
+    </div>
+  `;
+
+  bannerWrap.querySelector('#btn-banner-go-week')?.addEventListener('click', async () => {
+    await markNotificationRead(latest.id);
+    if (latest.start_date) {
+      jumpToCalendarDate(latest.start_date);
+    }
+  });
+
+  bannerWrap.querySelector('#btn-banner-read')?.addEventListener('click', async () => {
+    await markNotificationRead(latest.id);
+  });
+}
+
+async function markNotificationRead(notifId) {
+  try {
+    await api(`/api/notifications/${notifId}/read`, { method: 'POST' });
+    await loadNotifications({ isPoll: false });
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+// 알림함 모달 열기
+document.getElementById('btn-notifications')?.addEventListener('click', async () => {
+  await loadNotifications({ isPoll: false });
+  renderNotificationsModal();
+  document.getElementById('notifications-modal').style.display = 'flex';
+});
+
+function renderNotificationsModal() {
+  const list = document.getElementById('notifications-list');
+  if (!list) return;
+  list.innerHTML = '';
+
+  if (notifications.length === 0) {
+    list.innerHTML = '<div class="vac-empty">받은 알림이 아직 없습니다.</div>';
+    return;
+  }
+
+  notifications.forEach(n => {
+    const item = document.createElement('div');
+    item.className = 'notif-item' + (n.is_read ? '' : ' unread');
+    const createdStr = n.created_at ? new Date(n.created_at).toLocaleString('ko-KR') : '';
+
+    item.innerHTML = `
+      <div class="vac-item-main">
+        <div class="vac-item-top">
+          ${!n.is_read ? '<span class="vac-status-badge pending">NEW</span>' : '<span class="vac-status-badge approved">읽음</span>'}
+          <strong style="font-size:13px;color:var(--gray-900);">${escapeHtml(n.title)}</strong>
+        </div>
+        <div class="vac-item-dates" style="font-size:13px;">${escapeHtml(n.message)}</div>
+        <div class="vac-item-meta">${escapeHtml(n.sender_name || '관리자')} · ${createdStr}</div>
+      </div>
+      <div class="vac-item-actions">
+        ${n.start_date ? `<button type="button" class="btn btn-xs btn-primary btn-notif-go"><i class="ri-calendar-event-line"></i> 해당 주차 이동</button>` : ''}
+        ${!n.is_read ? `<button type="button" class="btn btn-xs btn-outline btn-notif-read">읽음</button>` : ''}
+      </div>
+    `;
+
+    item.querySelector('.btn-notif-go')?.addEventListener('click', async () => {
+      document.getElementById('notifications-modal').style.display = 'none';
+      if (!n.is_read) await markNotificationRead(n.id);
+      if (n.start_date) jumpToCalendarDate(n.start_date);
+    });
+
+    item.querySelector('.btn-notif-read')?.addEventListener('click', async () => {
+      await markNotificationRead(n.id);
+      renderNotificationsModal();
+    });
+
+    list.appendChild(item);
+  });
+}
+
+document.getElementById('btn-notif-read-all')?.addEventListener('click', async () => {
+  try {
+    await api('/api/notifications/read-all', { method: 'POST' });
+    await loadNotifications({ isPoll: false });
+    renderNotificationsModal();
+    showToast('모든 알림을 읽음 처리했습니다.', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
+
+document.getElementById('notif-modal-close')?.addEventListener('click', () => {
+  document.getElementById('notifications-modal').style.display = 'none';
+});
+
+document.getElementById('notifications-modal')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) {
+    document.getElementById('notifications-modal').style.display = 'none';
+  }
+});
+
+// 관리자: 주차별 "휴무 신청해주세요" 알림 발송 모달
+document.getElementById('btn-notify-week')?.addEventListener('click', async () => {
+  if (!currentWeek) return;
+
+  const [, sm, sd] = currentWeek.start_date.split('-').map(Number);
+  const [, em, ed] = currentWeek.end_date.split('-').map(Number);
+  const rangeStr = `${sm}월 ${sd}일 ~ ${em}월 ${ed}일`;
+
+  document.getElementById('notify-week-range').textContent = `📅 대상 기간: ${rangeStr} (${currentWeek.start_date} ~ ${currentWeek.end_date})`;
+  document.getElementById('notify-week-message').value = `${rangeStr} 휴무 신청해주세요!`;
+  document.getElementById('notify-stats-info').textContent = '가입자 정보 확인 중...';
+  document.getElementById('notify-week-modal').style.display = 'flex';
+
+  try {
+    const stats = await api('/api/notifications/stats');
+    document.getElementById('notify-stats-info').textContent =
+      `👥 가입 팀원 ${stats.memberCount}명에게 앱 내 알림 전달 (실시간 푸시 알림 구독자: ${stats.pushUserCount}명)`;
+  } catch {
+    document.getElementById('notify-stats-info').textContent = '👥 모든 가입 팀원에게 알림이 발송됩니다.';
+  }
+});
+
+document.getElementById('notify-modal-close')?.addEventListener('click', () => {
+  document.getElementById('notify-week-modal').style.display = 'none';
+});
+
+document.getElementById('btn-notify-cancel')?.addEventListener('click', () => {
+  document.getElementById('notify-week-modal').style.display = 'none';
+});
+
+document.getElementById('notify-week-modal')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) {
+    document.getElementById('notify-week-modal').style.display = 'none';
+  }
+});
+
+document.getElementById('btn-notify-confirm')?.addEventListener('click', async () => {
+  if (!currentWeek) return;
+  const message = document.getElementById('notify-week-message').value.trim();
+  const btn = document.getElementById('btn-notify-confirm');
+
+  try {
+    if (btn) btn.disabled = true;
+    const res = await api('/api/notifications/send-week', {
+      method: 'POST',
+      body: JSON.stringify({ weekId: currentWeek.id, message }),
+    });
+    document.getElementById('notify-week-modal').style.display = 'none';
+    showToast(res.message, 'success');
+    await loadNotifications({ isPoll: false });
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });
 

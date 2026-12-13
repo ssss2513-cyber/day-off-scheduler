@@ -66,6 +66,7 @@ router.get('/export/:weekId', authMiddleware, adminMiddleware, async (req, res) 
     // Generate dates for the week (Sun-Sat)
     const dates = [];
     const [sy, sm, sd] = week.start_date.split('-').map(Number);
+    const [ey, em, ed] = week.end_date.split('-').map(Number);
     for (let i = 0; i < 7; i++) {
       const d = new Date(sy, sm - 1, sd + i);
       const y = d.getFullYear();
@@ -75,17 +76,21 @@ router.get('/export/:weekId', authMiddleware, adminMiddleware, async (req, res) 
     }
 
     const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
+    const rangeLabel = sy === ey
+      ? `${sm}월 ${sd}일부터 ${em}월 ${ed}일 휴무`
+      : `${sy}년 ${sm}월 ${sd}일부터 ${ey}년 ${em}월 ${ed}일 휴무`;
+    const sheetTitleLabel = `${sm}월${sd}일~${em}월${ed}일 휴무`;
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = '휴무 취합 시스템';
     workbook.created = new Date();
 
-    const sheet = workbook.addWorksheet(`${week.year}년 ${week.week_number}주차`);
+    const sheet = workbook.addWorksheet(sheetTitleLabel);
 
     // Title row
     sheet.mergeCells('A1', `${String.fromCharCode(65 + dates.length)}1`);
     const titleCell = sheet.getCell('A1');
-    titleCell.value = `${week.year}년 ${week.week_number}주차 휴무표 (${week.start_date} ~ ${week.end_date})`;
+    titleCell.value = `${sy}년 ${rangeLabel} (${week.start_date} ~ ${week.end_date})`;
     titleCell.font = { size: 14, bold: true };
     titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
     sheet.getRow(1).height = 30;
@@ -212,9 +217,9 @@ router.get('/export/:weekId', authMiddleware, adminMiddleware, async (req, res) 
     summarySheet.getColumn(4).width = 12;
 
     // Send file
-    const fileName = encodeURIComponent(`휴무표_${week.year}년_${week.week_number}주차.xlsx`);
+    const fileName = encodeURIComponent(`${rangeLabel}.xlsx`);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${fileName}`);
+    res.setHeader('Content-Disposition', `attachment; filename="dayoff_${week.start_date}_${week.end_date}.xlsx"; filename*=UTF-8''${fileName}`);
 
     await workbook.xlsx.write(res);
     res.end();
@@ -257,6 +262,9 @@ router.delete('/members/:userId', authMiddleware, adminMiddleware, async (req, r
     await db.execute('DELETE FROM day_offs WHERE user_id = ?', [targetId]);
     await db.execute('DELETE FROM vacation_requests WHERE user_id = ?', [targetId]);
     await db.execute('UPDATE vacation_requests SET reviewed_by = NULL WHERE reviewed_by = ?', [targetId]);
+    await db.execute('DELETE FROM push_subscriptions WHERE user_id = ?', [targetId]);
+    await db.execute('DELETE FROM notification_reads WHERE user_id = ?', [targetId]);
+    await db.execute('UPDATE notifications SET sender_id = NULL WHERE sender_id = ?', [targetId]);
     await db.execute('UPDATE weeks SET closed_by = NULL WHERE closed_by = ?', [targetId]);
     await db.execute('DELETE FROM users WHERE id = ?', [targetId]);
 
