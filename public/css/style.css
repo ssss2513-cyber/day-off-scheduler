@@ -1212,4 +1212,310 @@ body {
   white-space: nowrap;
 }
 
+.btn-xs {
+  padding: 4px 10px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+
+/* ===== Main Navigation Tabs ===== */
+.main-nav {
+  background: white;
+  border-bottom: 1px solid var(--gray-200);
+  padding: 0 24px;
+}
+
+.main-nav-inner {
+  max-width: 1000px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.main-nav-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gray-500);
+  cursor: pointer;
+  transition: var(--transition);
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.main-nav-tab:hover {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.main-nav-tab.active {
+  background: var(--primary);
+  color: white;
+  box-shadow: 0 2px 8px rgba(244, 63, 94, 0.25);
+}
+
+.nav-badge {
+  background: #ef4444;
+  color: white;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 10px;
+  line-height: 1.3;
+}
+
+.main-nav-tab.active .nav-badge {
+  background: white;
+  color: var(--primary);
+}
+
+/* ===== Vacation Application View ===== */
+.vacation-section {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 20px 24px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.vac-card {
+  background: white;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--primary-border);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.vac-form {
+  padding: 20px 24px;
+}
+
+.vac-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 14px;
+}
+
+.vac-days-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--primary-light);
+  color: var(--primary);
+  border: 1px solid var(--primary-border);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.vac-form-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.vac-filter-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vac-filter-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--gray-200);
+  background: white;
+  color: var(--gray-600);
+  border-radius: 14px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: var(--transition);
+  font-family: inherit;
+}
+
+.vac-filter-btn:hover {
+  border-color: var(--primary-border);
+  color: var(--primary);
+}
+
+.vac-filter-btn.active {
+  background: var(--primary);
+  color: white;
+  border-color: var(--primary);
+}
+
+.vac-list {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vac-empty {
+  text-align: center;
+  padding: 32px 16px;
+  color: var(--gray-400);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.vac-item {
+  border: 1px solid var(--gray-200);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  background: var(--gray-50);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  transition: var(--transition);
+}
+
+.vac-item.status-pending {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.vac-item.status-approved {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.vac-item.status-rejected {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.vac-item-main {
+  flex: 1;
+  min-width: 240px;
+}
+
+.vac-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.vac-applicant {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--gray-900);
+}
+
+.vac-applicant small {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--gray-400);
+}
+
+.vac-type-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--primary-light);
+  color: var(--primary);
+  border: 1px solid var(--primary-border);
+}
+
+.vac-status-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+.vac-status-badge.pending {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+}
+
+.vac-status-badge.approved {
+  background: #d1fae5;
+  color: #047857;
+  border: 1px solid #6ee7b7;
+}
+
+.vac-status-badge.rejected {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+
+.vac-item-dates {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gray-800);
+  margin-bottom: 4px;
+}
+
+.vac-item-reason {
+  font-size: 12px;
+  color: var(--gray-600);
+}
+
+.vac-reject-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.vac-item-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--gray-400);
+}
+
+.vac-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 768px) {
+  .main-nav {
+    padding: 0 14px;
+  }
+
+  .vacation-section {
+    padding: 14px 14px 36px;
+  }
+
+  .vac-form {
+    padding: 16px;
+  }
+
+  .vac-form-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .vac-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .vac-item-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+
 

@@ -69,6 +69,25 @@ async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_day_offs_week ON day_offs(week_id);
       CREATE INDEX IF NOT EXISTS idx_day_offs_user ON day_offs(user_id);
       CREATE INDEX IF NOT EXISTS idx_day_offs_date ON day_offs(date);
+
+      CREATE TABLE IF NOT EXISTS vacation_requests (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        leave_type VARCHAR(50) NOT NULL DEFAULT '연차',
+        start_date VARCHAR(50) NOT NULL,
+        end_date VARCHAR(50) NOT NULL,
+        days_count INTEGER NOT NULL DEFAULT 1,
+        reason TEXT,
+        status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+        reject_reason TEXT,
+        reviewed_by INTEGER REFERENCES users(id),
+        reviewed_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_vacation_user ON vacation_requests(user_id);
+      CREATE INDEX IF NOT EXISTS idx_vacation_status ON vacation_requests(status);
     `);
     console.log('✅ PostgreSQL (Cloud DB) 연결 및 테이블 준비 완료');
   } else {
@@ -113,6 +132,27 @@ async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_day_offs_week ON day_offs(week_id);
       CREATE INDEX IF NOT EXISTS idx_day_offs_user ON day_offs(user_id);
       CREATE INDEX IF NOT EXISTS idx_day_offs_date ON day_offs(date);
+
+      CREATE TABLE IF NOT EXISTS vacation_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        leave_type TEXT NOT NULL DEFAULT '연차',
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        days_count INTEGER NOT NULL DEFAULT 1,
+        reason TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+        reject_reason TEXT,
+        reviewed_by INTEGER,
+        reviewed_at DATETIME,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id),
+        FOREIGN KEY (reviewed_by) REFERENCES users(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_vacation_user ON vacation_requests(user_id);
+      CREATE INDEX IF NOT EXISTS idx_vacation_status ON vacation_requests(status);
     `);
     console.log('✅ SQLite (로컬 DB) 준비 완료');
   }

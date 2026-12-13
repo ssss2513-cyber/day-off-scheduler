@@ -255,6 +255,8 @@ router.delete('/members/:userId', authMiddleware, adminMiddleware, async (req, r
 
     // 외래 키 제약 조건 방지를 위해 연관 데이터 정리
     await db.execute('DELETE FROM day_offs WHERE user_id = ?', [targetId]);
+    await db.execute('DELETE FROM vacation_requests WHERE user_id = ?', [targetId]);
+    await db.execute('UPDATE vacation_requests SET reviewed_by = NULL WHERE reviewed_by = ?', [targetId]);
     await db.execute('UPDATE weeks SET closed_by = NULL WHERE closed_by = ?', [targetId]);
     await db.execute('DELETE FROM users WHERE id = ?', [targetId]);
 

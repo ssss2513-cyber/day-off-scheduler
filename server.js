@@ -21,6 +21,7 @@ app.get('/health', (req, res) => {
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/schedule', require('./routes/schedule'));
 app.use('/api/admin', require('./routes/admin'));
+app.use('/api/vacation', require('./routes/vacation'));
 
 const { initDb } = require('./database');
 

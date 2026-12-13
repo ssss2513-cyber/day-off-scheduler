@@ -5,9 +5,23 @@ let allDayOffs = [];
 let myDayOffs = [];
 let members = [];
 let consecutiveAlerts = [];
+let myVacationRequests = [];
+let allVacationRequests = [];
+let adminVacFilter = 'all';
+let rejectTargetRequest = null;
 let viewDate = new Date(); // Current viewing week reference date
 
 const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 // ===== API Helper =====
 async function api(url, options = {}) {
@@ -115,14 +129,21 @@ async function showMainPage() {
   document.getElementById('user-info').textContent = `${badge}${currentUser.name}`;
 
   // 관리자 전용 메뉴 및 요약표 제어 (일반 팀원은 본인 일정만 확인)
-  document.getElementById('admin-controls').style.display = currentUser.role === 'admin' ? 'flex' : 'none';
-  document.getElementById('admin-summary-section').style.display = currentUser.role === 'admin' ? 'block' : 'none';
+  const isAdmin = currentUser.role === 'admin';
+  document.getElementById('admin-controls').style.display = isAdmin ? 'flex' : 'none';
+  document.getElementById('admin-summary-section').style.display = isAdmin ? 'block' : 'none';
+  const adminVacCard = document.getElementById('admin-vacation-card');
+  if (adminVacCard) adminVacCard.style.display = isAdmin ? 'block' : 'none';
 
-  if (currentUser.role === 'admin') {
+  switchMainView('calendar', { reload: false });
+  initVacationFormDates();
+
+  if (isAdmin) {
     await loadMembers();
   }
   // 첫 페이지 진입 시: 마감된 주차가 아닌 '진행 중'인 최신 주차를 실시간으로 먼저 로드
   await loadInitialActiveWeek();
+  await loadVacationData();
 }
 
 // ===== Members =====
@@ -872,6 +893,371 @@ document.getElementById('consecutive-modal-close')?.addEventListener('click', ()
 document.getElementById('consecutive-modal')?.addEventListener('click', (e) => {
   if (e.target === e.currentTarget) {
     document.getElementById('consecutive-modal').style.display = 'none';
+  }
+});
+
+// ===== Main View Switcher (휴무 캘린더 <-> 휴가 신청) =====
+function switchMainView(viewName, { reload = true } = {}) {
+  const calView = document.getElementById('calendar-view');
+  const vacView = document.getElementById('vacation-view');
+  document.querySelectorAll('.main-nav-tab').forEach(tab => {
+    tab.classList.toggle('active', tab.dataset.view === viewName);
+  });
+
+  if (calView) calView.style.display = viewName === 'calendar' ? 'block' : 'none';
+  if (vacView) vacView.style.display = viewName === 'vacation' ? 'flex' : 'none';
+
+  if (reload) {
+    if (viewName === 'vacation') {
+      loadVacationData();
+    } else if (viewName === 'calendar') {
+      loadWeekData();
+    }
+  }
+}
+
+document.querySelectorAll('.main-nav-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    switchMainView(tab.dataset.view);
+  });
+});
+
+function jumpToCalendarDate(dateStr) {
+  viewDate = parseDate(dateStr);
+  switchMainView('calendar', { reload: true });
+}
+
+// ===== Vacation Application Form & Lists =====
+function initVacationFormDates() {
+  const startInput = document.getElementById('vac-start-date');
+  const endInput = document.getElementById('vac-end-date');
+  if (!startInput || !endInput) return;
+  const todayStr = formatDate(new Date());
+  if (!startInput.value) startInput.value = todayStr;
+  if (!endInput.value) endInput.value = todayStr;
+  updateVacationDaysPreview();
+}
+
+function updateVacationDaysPreview() {
+  const typeEl = document.getElementById('vac-leave-type');
+  const startEl = document.getElementById('vac-start-date');
+  const endEl = document.getElementById('vac-end-date');
+  const previewEl = document.getElementById('vac-days-preview');
+  if (!typeEl || !startEl || !endEl || !previewEl) return;
+
+  const isHalf = typeEl.value === '반차(오전)' || typeEl.value === '반차(오후)';
+  if (isHalf) {
+    if (startEl.value) endEl.value = startEl.value;
+    endEl.disabled = true;
+    previewEl.textContent = '0.5일 (반차)';
+    return;
+  }
+
+  endEl.disabled = false;
+  if (startEl.value && (!endEl.value || endEl.value < startEl.value)) {
+    endEl.value = startEl.value;
+  }
+
+  if (startEl.value && endEl.value) {
+    const start = parseDate(startEl.value);
+    const end = parseDate(endEl.value);
+    const diff = Math.round((end - start) / (24 * 60 * 60 * 1000)) + 1;
+    previewEl.textContent = diff > 0 ? `${diff}일` : '날짜 확인';
+  } else {
+    previewEl.textContent = '0일';
+  }
+}
+
+document.getElementById('vac-leave-type')?.addEventListener('change', updateVacationDaysPreview);
+document.getElementById('vac-start-date')?.addEventListener('change', updateVacationDaysPreview);
+document.getElementById('vac-end-date')?.addEventListener('change', updateVacationDaysPreview);
+
+document.getElementById('vacation-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const leave_type = document.getElementById('vac-leave-type').value;
+  const start_date = document.getElementById('vac-start-date').value;
+  const end_date = document.getElementById('vac-end-date').value;
+  const reason = document.getElementById('vac-reason').value.trim();
+
+  if (!start_date || !end_date) {
+    showToast('시작일과 종료일을 선택해주세요.', 'error');
+    return;
+  }
+  if (!reason) {
+    showToast('휴가 사유를 입력해주세요.', 'error');
+    return;
+  }
+
+  try {
+    const data = await api('/api/vacation', {
+      method: 'POST',
+      body: JSON.stringify({ leave_type, start_date, end_date, reason }),
+    });
+    showToast(data.message, 'success');
+    document.getElementById('vac-reason').value = '';
+    await loadVacationData();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
+
+async function loadVacationData() {
+  if (!currentUser) return;
+  try {
+    const data = await api('/api/vacation');
+    myVacationRequests = data.myRequests || [];
+    allVacationRequests = data.allRequests || [];
+    const pendingCount = data.pendingCount || 0;
+
+    updateVacationBadges(pendingCount);
+    renderMyVacationList();
+    if (currentUser.role === 'admin') {
+      renderAdminVacationList();
+    }
+  } catch (err) {
+    console.error('Failed to load vacation requests:', err);
+  }
+}
+
+function updateVacationBadges(pendingCount) {
+  const navBadge = document.getElementById('nav-vacation-badge');
+  const adminBadge = document.getElementById('admin-vac-pending-badge');
+  const isAdmin = currentUser?.role === 'admin';
+
+  if (navBadge) {
+    navBadge.textContent = pendingCount;
+    navBadge.style.display = (isAdmin && pendingCount > 0) ? 'inline-block' : 'none';
+  }
+  if (adminBadge) {
+    adminBadge.textContent = `대기 ${pendingCount}건`;
+    adminBadge.style.display = (isAdmin && pendingCount > 0) ? 'inline-block' : 'none';
+  }
+}
+
+function formatDateRangeText(req) {
+  const s = parseDate(req.start_date);
+  const sDay = DAY_NAMES[s.getDay()];
+  if (req.start_date === req.end_date) {
+    const dayLabel = (req.leave_type === '반차(오전)' || req.leave_type === '반차(오후)') ? '0.5일' : '1일';
+    return `${req.start_date} (${sDay}) · ${dayLabel}`;
+  }
+  const e = parseDate(req.end_date);
+  const eDay = DAY_NAMES[e.getDay()];
+  return `${req.start_date} (${sDay}) ~ ${req.end_date} (${eDay}) · ${req.days_count}일`;
+}
+
+function getStatusBadgeHTML(status) {
+  if (status === 'pending') return '<span class="vac-status-badge pending">⏳ 승인 대기</span>';
+  if (status === 'approved') return '<span class="vac-status-badge approved">✅ 승인됨 (캘린더 반영)</span>';
+  return '<span class="vac-status-badge rejected">❌ 반려됨</span>';
+}
+
+function renderMyVacationList() {
+  const container = document.getElementById('my-vacation-list');
+  const countBadge = document.getElementById('my-vac-count');
+  if (!container) return;
+
+  if (countBadge) countBadge.textContent = `${myVacationRequests.length}건`;
+  container.innerHTML = '';
+
+  if (myVacationRequests.length === 0) {
+    container.innerHTML = '<div class="vac-empty">아직 신청한 휴가 내역이 없습니다.</div>';
+    return;
+  }
+
+  myVacationRequests.forEach(req => {
+    const item = document.createElement('div');
+    item.className = `vac-item status-${req.status}`;
+
+    const rejectNote = req.status === 'rejected' && req.reject_reason
+      ? `<div class="vac-reject-note">반려 사유: ${escapeHtml(req.reject_reason)}</div>` : '';
+
+    const createdStr = req.created_at ? new Date(req.created_at).toLocaleDateString('ko-KR') : '';
+
+    let actionsHtml = '';
+    if (req.status === 'pending') {
+      actionsHtml = `<button type="button" class="btn btn-xs btn-outline btn-vac-cancel" data-id="${req.id}">신청 취소</button>`;
+    } else if (req.status === 'approved') {
+      actionsHtml = `<button type="button" class="btn btn-xs btn-outline btn-vac-jump" data-date="${req.start_date}"><i class="ri-calendar-event-line"></i> 캘린더 보기</button>`;
+    }
+
+    item.innerHTML = `
+      <div class="vac-item-main">
+        <div class="vac-item-top">
+          <span class="vac-type-badge">${escapeHtml(req.leave_type)}</span>
+          ${getStatusBadgeHTML(req.status)}
+        </div>
+        <div class="vac-item-dates">📅 ${formatDateRangeText(req)}</div>
+        <div class="vac-item-reason">사유: ${escapeHtml(req.reason || '-')}</div>
+        ${rejectNote}
+        <div class="vac-item-meta">신청일: ${createdStr}</div>
+      </div>
+      <div class="vac-item-actions">${actionsHtml}</div>
+    `;
+
+    item.querySelector('.btn-vac-cancel')?.addEventListener('click', async () => {
+      if (!confirm('이 휴가 신청을 취소하시겠습니까?')) return;
+      try {
+        const res = await api(`/api/vacation/${req.id}`, { method: 'DELETE' });
+        showToast(res.message, 'success');
+        await loadVacationData();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    item.querySelector('.btn-vac-jump')?.addEventListener('click', () => {
+      jumpToCalendarDate(req.start_date);
+    });
+
+    container.appendChild(item);
+  });
+}
+
+function renderAdminVacationList() {
+  const container = document.getElementById('admin-vacation-list');
+  if (!container) return;
+
+  const filtered = allVacationRequests.filter(r => adminVacFilter === 'all' || r.status === adminVacFilter);
+  container.innerHTML = '';
+
+  if (filtered.length === 0) {
+    container.innerHTML = '<div class="vac-empty">해당 조건의 휴가 신청 내역이 없습니다.</div>';
+    return;
+  }
+
+  filtered.forEach(req => {
+    const item = document.createElement('div');
+    item.className = `vac-item status-${req.status}`;
+
+    const rejectNote = req.status === 'rejected' && req.reject_reason
+      ? `<div class="vac-reject-note">반려 사유: ${escapeHtml(req.reject_reason)}</div>` : '';
+
+    const createdStr = req.created_at ? new Date(req.created_at).toLocaleDateString('ko-KR') : '';
+
+    let actionsHtml = '';
+    if (req.status === 'pending') {
+      actionsHtml = `
+        <button type="button" class="btn btn-xs btn-success btn-vac-approve"><i class="ri-check-line"></i> 승인</button>
+        <button type="button" class="btn btn-xs btn-danger btn-vac-reject"><i class="ri-close-line"></i> 반려</button>
+      `;
+    } else if (req.status === 'approved') {
+      actionsHtml = `
+        <button type="button" class="btn btn-xs btn-outline btn-vac-jump"><i class="ri-calendar-event-line"></i> 캘린더 보기</button>
+        <button type="button" class="btn btn-xs btn-ghost btn-vac-revoke" title="승인을 취소하고 캘린더에서 제거"><i class="ri-arrow-go-back-line"></i> 승인 취소</button>
+      `;
+    } else {
+      actionsHtml = `
+        <button type="button" class="btn btn-xs btn-ghost btn-vac-delete"><i class="ri-delete-bin-line"></i> 삭제</button>
+      `;
+    }
+
+    item.innerHTML = `
+      <div class="vac-item-main">
+        <div class="vac-item-top">
+          <span class="vac-applicant">👤 ${escapeHtml(req.user_name)} <small>(${escapeHtml(req.username)})</small></span>
+          <span class="vac-type-badge">${escapeHtml(req.leave_type)}</span>
+          ${getStatusBadgeHTML(req.status)}
+        </div>
+        <div class="vac-item-dates">📅 ${formatDateRangeText(req)}</div>
+        <div class="vac-item-reason">사유: ${escapeHtml(req.reason || '-')}</div>
+        ${rejectNote}
+        <div class="vac-item-meta">신청일: ${createdStr}</div>
+      </div>
+      <div class="vac-item-actions">${actionsHtml}</div>
+    `;
+
+    item.querySelector('.btn-vac-approve')?.addEventListener('click', async () => {
+      if (!confirm(`${req.user_name} 님의 휴가(${req.start_date} ~ ${req.end_date})를 승인하시겠습니까?\n승인 즉시 휴무 캘린더에 자동 입력됩니다.`)) return;
+      try {
+        const res = await api(`/api/vacation/${req.id}/approve`, { method: 'POST' });
+        showToast(res.message, 'success');
+        await loadVacationData();
+        await loadWeekData();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    item.querySelector('.btn-vac-reject')?.addEventListener('click', () => {
+      openRejectModal(req);
+    });
+
+    item.querySelector('.btn-vac-jump')?.addEventListener('click', () => {
+      jumpToCalendarDate(req.start_date);
+    });
+
+    item.querySelector('.btn-vac-revoke')?.addEventListener('click', async () => {
+      if (!confirm(`${req.user_name} 님의 휴가 승인을 취소하시겠습니까?\n휴무 캘린더에 자동 등록된 해당 날짜 휴무도 함께 제거됩니다.`)) return;
+      try {
+        const res = await api(`/api/vacation/${req.id}/revoke`, { method: 'POST' });
+        showToast(res.message, 'success');
+        await loadVacationData();
+        await loadWeekData();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    item.querySelector('.btn-vac-delete')?.addEventListener('click', async () => {
+      if (!confirm('이 휴가 신청 기록을 삭제하시겠습니까?')) return;
+      try {
+        const res = await api(`/api/vacation/${req.id}`, { method: 'DELETE' });
+        showToast(res.message, 'success');
+        await loadVacationData();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    container.appendChild(item);
+  });
+}
+
+document.querySelectorAll('.vac-filter-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.vac-filter-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    adminVacFilter = btn.dataset.filter || 'all';
+    renderAdminVacationList();
+  });
+});
+
+function openRejectModal(req) {
+  rejectTargetRequest = req;
+  document.getElementById('vac-reject-info').textContent =
+    `👤 ${req.user_name} (${req.leave_type} · ${req.start_date}${req.end_date !== req.start_date ? ' ~ ' + req.end_date : ''})`;
+  document.getElementById('vac-reject-reason').value = '';
+  document.getElementById('vacation-reject-modal').style.display = 'flex';
+}
+
+document.getElementById('vac-reject-modal-close')?.addEventListener('click', () => {
+  document.getElementById('vacation-reject-modal').style.display = 'none';
+});
+
+document.getElementById('btn-vac-reject-cancel')?.addEventListener('click', () => {
+  document.getElementById('vacation-reject-modal').style.display = 'none';
+});
+
+document.getElementById('vacation-reject-modal')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) {
+    document.getElementById('vacation-reject-modal').style.display = 'none';
+  }
+});
+
+document.getElementById('btn-vac-reject-confirm')?.addEventListener('click', async () => {
+  if (!rejectTargetRequest) return;
+  const reject_reason = document.getElementById('vac-reject-reason').value.trim();
+  try {
+    const res = await api(`/api/vacation/${rejectTargetRequest.id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reject_reason }),
+    });
+    document.getElementById('vacation-reject-modal').style.display = 'none';
+    showToast(res.message, 'success');
+    await loadVacationData();
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 });
 
